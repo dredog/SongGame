@@ -688,7 +688,9 @@ async function runGame(g, my){
     if(winners.length){
       // repeat it back, then give everyone 3 seconds to object
       setStatus(undefined, 'Point for ' + nameList(winners) + '? Speak up if that’s wrong…');
-      await speak(announce(winners) + (res.err ? '' : " Speak up if that's wrong."));
+      const explain = !res.err && !g.toldObjection;     // only explain the objection window the first time
+      g.toldObjection = true;
+      await speak(announce(winners) + (explain ? " Speak up if that's wrong." : ''));
       said = true;
       if(!alive()) break;
       if(!res.err){
