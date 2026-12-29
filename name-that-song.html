@@ -34,12 +34,24 @@
   .score .v{font-size:44px;font-weight:800}
   .score .b{display:flex;gap:6px;justify-content:center}
   #playerWrap{display:flex;justify-content:center;margin:16px 0}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  table.rec{width:100%;border-collapse:collapse;font-size:15px}
+  table.rec th{color:var(--dim);font-weight:600;font-size:12px;text-transform:uppercase;letter-spacing:.06em;text-align:right;padding:4px 6px}
+  table.rec td{text-align:right;padding:8px 6px;border-top:1px solid var(--line)}
+  table.rec th:first-child,table.rec td:first-child{text-align:left}
 </style>
 </head>
 <body>
 <h1>🎵 Name That Song</h1>
 
 <div id="setup">
+  <div id="resumeBox" class="card hidden" style="margin-bottom:16px">
+    <div style="font-weight:700">Game in progress</div>
+    <div id="resumeInfo" class="hint"></div>
+    <div class="row2" style="margin-top:10px"><button class="sec" id="resumeDiscard">Discard</button><button id="resumeGo">Resume game</button></div>
+  </div>
+  <div id="lastResult" class="card hidden" style="margin-bottom:16px"></div>
+
   <h2>1. YouTube API key</h2>
   <div class="card">
     <input id="key" type="password" placeholder="Paste your YouTube Data API key" autocomplete="off">
@@ -71,9 +83,26 @@
     </div>
   </div>
 
+  <h2>4. Who's playing today?</h2>
+  <div class="card">
+    <div id="lineup"></div>
+    <div class="hint">Only ticked players are scored and get a win or loss on their record. Anyone unticked is left out of the stats.</div>
+  </div>
+
   <div style="margin-top:20px"><button id="start" disabled>Loading…</button></div>
+  <div id="confirmBox" class="card hidden" style="margin-top:14px">
+    <div id="confirmText" style="font-size:17px;line-height:1.5"></div>
+    <div class="row2" style="margin-top:12px"><button class="sec" id="confirmBack">Change</button><button id="confirmGo">Yes, start!</button></div>
+  </div>
   <div id="setupErr" class="err"></div>
   <div class="hint" style="margin-top:14px">Tap Start once, then it runs hands-free. Keep the screen on and the page open. Allow the microphone when asked.</div>
+
+  <h2>All-time record</h2>
+  <div class="card">
+    <div id="record"></div>
+    <button class="sec small" id="resetRec" style="margin-top:10px">Reset record</button>
+    <div class="hint">Saved in this browser only. A game counts when you tap End game.</div>
+  </div>
 </div>
 
 <div id="game" class="hidden">
@@ -82,7 +111,7 @@
   <div id="reveal"></div>
   <div class="scores" id="scores"></div>
   <div id="gameErr" class="err"></div>
-  <button class="sec" id="stop">Stop game</button>
+  <div class="row2"><button class="sec" id="pause">Pause</button><button class="sec" id="end">End game</button></div>
 </div>
 
 <div id="playerWrap"><div id="player"></div></div>
@@ -258,23 +287,32 @@ function speak(text){
     speechSynthesis.speak(u);
   });
 }
-function listen(ms){
+let curAbort = null;     // lets Pause cut a listen short
+// opt.early(text) -> true means "that's a clear answer": stop opt.settle ms after the last word (default 1.5 s)
+function listen(ms, opt){
+  opt = opt || {};
   return new Promise(res => {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
     if(!SR){ res({text: '', err: 'unsupported'}); return; }
     const r = new SR();
     r.lang = 'en-US'; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
-    let text = '', err = '', done = false, t = null;
+    let text = '', err = '', done = false, t = null, st = null;
     const fin = () => {
-      if(done) return; done = true; clearTimeout(t);
+      if(done) return; done = true; clearTimeout(t); clearTimeout(st);
+      if(curAbort === fin) curAbort = null;
       try{ r.stop(); }catch(e){}
       res({text: text.toLowerCase(), err});
     };
+    curAbort = fin;
     t = setTimeout(fin, ms);
     r.onresult = e => {
       let s = '';
       for(let i = 0; i < e.results.length; i++) s += ' ' + e.results[i][0].transcript;
       text = s;
+      if(opt.early){
+        clearTimeout(st);
+        if(opt.early(text.toLowerCase())) st = setTimeout(fin, opt.settle || 1500);
+      }
     };
     r.onerror = e => { err = e.error; if(e.error !== 'no-speech') fin(); };
     r.onend = () => setTimeout(fin, 300);
@@ -299,6 +337,7 @@ function lev(a, b){
     d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
   return d[m][n];
 }
+const EVERYONE = /\b(everyone|everybody|all of us|all of them|we all)\b/;
 function matchPlayers(text){
   const words = text.replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean);
   const hits = [];
@@ -307,20 +346,36 @@ function matchPlayers(text){
     const al = new Set([n, ...(ALIASES[n] || [])]);
     if(words.some(w => al.has(w) || (n.length >= 5 && lev(w, n) <= 1))) hits.push(i);
   });
+  if(!hits.length && players.length > 1 && EVERYONE.test(text)) return players.map((_, i) => i);   // tie: everyone
   return hits;
 }
 // Decide who won from what was heard. unsure = something was said but it isn't a clear answer.
 const HEDGE = /\b(or|maybe|not|no|wait|actually|neither|think|guess|sorry|unless|um|uh)\b/;
 function judge(text){
   const t = (text || '').trim();
-  if(!t) return {hits: [], unsure: false};                  // silence = nobody
+  if(!t) return {hits: [], unsure: false, nobody: false};            // silence
   const hits = matchPlayers(t), nobody = NOBODY.test(t);
-  if(!hits.length) return {hits: [], unsure: !nobody};      // talked, but no name and no "nobody"
-  if(nobody) return {hits, unsure: true};                   // contradictory
-  if(hits.length > 1 && HEDGE.test(t)) return {hits, unsure: true};
-  return {hits, unsure: false};
+  if(!hits.length) return {hits: [], unsure: !nobody, nobody};      // talked, but no name and no "nobody"
+  if(nobody) return {hits, unsure: true, nobody};                    // contradictory
+  if(hits.length > 1 && HEDGE.test(t) && !EVERYONE.test(t)) return {hits, unsure: true, nobody};
+  return {hits, unsure: false, nobody};
 }
+const heardClear = t => { const v = judge(t); return !v.unsure && (v.hits.length > 0 || v.nobody); };
 
+// After "Point for X. Speak up if that's wrong." -> ok | fix (new winners) | nobody | ask
+const OBJ_NEG = /\b(no|nope|nah|wrong|wait|not|actually|incorrect|object|objection|disagree|hold on|wasn't|didn't|isn't|hang on)\b/;
+function objection(text, claimed){
+  const t = (text || '').trim();
+  if(!t) return {kind: 'ok'};
+  const stripped = t.replace(/\b(?:not|isn't|wasn't|didn't)\s+(?:it\s+)?\w+/g, ' ');   // "not Max" shouldn't count Max
+  const hits = matchPlayers(stripped);
+  const same = hits.length === claimed.length && hits.every(h => claimed.includes(h));
+  if(hits.length && !same) return {kind: 'fix', hits};
+  if(same) return {kind: 'ok'};
+  if(/\b(nobody|no one|noone)\b/.test(t)) return {kind: 'nobody'};
+  if(OBJ_NEG.test(t)) return {kind: 'ask'};
+  return {kind: 'ok'};                                                // chatter, "yes", "right"…
+}
 /* ---------- YouTube player ---------- */
 let player = null, playerReady = false;
 let clipResolve = null, clipTimer = null, clipGuard = null, clipStarted = false, clipStartedAt = 0, retried = false, curTrack = null, clipSecs = 15;
@@ -374,11 +429,25 @@ async function lockScreen(){ try{ wl = await navigator.wakeLock.request('screen'
 document.addEventListener('visibilitychange', () => { if(running && document.visibilityState === 'visible') lockScreen(); });
 
 /* ---------- game ---------- */
-let running = false;
+const OBJECT_MS = 3000;      // listen this long for objections after "Point for X"
+const SIMILAR_P = 0.125;     // ~12.5% of songs are bonus "similar" picks (kept between 10% and 15%)
+let G = null, running = false, paused = false, gen = 0;
+
+function halt(){
+  running = false; gen++;
+  if(curAbort) curAbort();
+  finishClip(false);
+  try{ speechSynthesis.cancel(); }catch(e){}
+  try{ player.pauseVideo(); }catch(e){}
+  try{ wl && wl.release(); }catch(e){}
+}
 function setStatus(a, b, c){
   if(a !== undefined) $('status').textContent = a;
   if(b !== undefined) $('sub').textContent = b;
   if(c !== undefined) $('reveal').textContent = c;
+}
+function saveSession(){
+  if(G) store.set('session', {players, scores, round: G.round, similar: G.similar});
 }
 function renderScores(){
   const box = $('scores'); box.innerHTML = '';
@@ -388,21 +457,130 @@ function renderScores(){
     d.querySelector('.n').textContent = p;
     d.querySelector('.v').textContent = scores[i];
     const [minus, plus] = d.querySelectorAll('button');
-    minus.onclick = () => { scores[i] = Math.max(0, scores[i] - 1); renderScores(); };
-    plus.onclick  = () => { scores[i]++; renderScores(); };
+    minus.onclick = () => { scores[i] = Math.max(0, scores[i] - 1); renderScores(); saveSession(); };
+    plus.onclick  = () => { scores[i]++; renderScores(); saveSession(); };
     box.appendChild(d);
   });
 }
 function scoreLine(){ return 'Score. ' + players.map((p, i) => p + ' ' + scores[i]).join('. ') + '.'; }
+function nameList(ix){
+  const n = ix.map(i => players[i]);
+  return n.length < 2 ? n.join('') : n.slice(0, -1).join(', ') + ' and ' + n[n.length - 1];
+}
+function announce(ix){ return (ix.length > 1 ? "It's a tie! Point for " : 'Point for ') + nameList(ix) + '.'; }
 
-function updateStartBtn(){
-  const b = $('start');
-  b.disabled = !playerReady;
-  b.textContent = playerReady ? 'Start game' : 'Loading player…';
+/* ---------- lineup / resume / record ---------- */
+function names(){ return DEFAULT_PLAYERS.map((d, i) => $('p' + i).value.trim() || d); }
+function getLineup(){ return [...document.querySelectorAll('#lineup input')].filter(c => c.checked).map(c => +c.dataset.i); }
+function renderLineup(){
+  const saved = store.get('lineup', DEFAULT_PLAYERS.map((_, i) => i));
+  const box = $('lineup'); box.innerHTML = '';
+  names().forEach((n, i) => {
+    const l = document.createElement('label'); l.className = 'row';
+    const c = document.createElement('input'); c.type = 'checkbox'; c.dataset.i = i; c.checked = saved.includes(i);
+    c.onchange = () => { store.set('lineup', getLineup()); $('confirmBox').classList.add('hidden'); updateStartBtn(); };
+    const t = document.createElement('span'); t.textContent = n;
+    l.append(c, t); box.appendChild(l);
+  });
+}
+function renderResume(){
+  const s = store.get('session', null), box = $('resumeBox');
+  if(!s || G){ box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  $('resumeInfo').textContent = s.players.map((p, i) => p + ' ' + s.scores[i]).join(' · ') + '  (after ' + s.round + ' songs)';
+}
+function renderRecord(){
+  const st = store.get('stats', {}), rows = Object.keys(st).filter(n => st[n].g > 0);
+  const box = $('record'); box.innerHTML = '';
+  $('resetRec').classList.toggle('hidden', !rows.length);
+  if(!rows.length){ box.innerHTML = '<div class="hint" style="margin:0">No finished games yet.</div>'; return; }
+  const tb = document.createElement('table'); tb.className = 'rec';
+  tb.innerHTML = '<tr><th>Player</th><th>Games</th><th>Won</th><th>Lost</th><th>Tied</th><th>Points</th></tr>';
+  rows.sort((a, b) => st[b].w - st[a].w || st[b].pts - st[a].pts).forEach(n => {
+    const h = st[n], tr = document.createElement('tr');
+    [n, h.g, h.w, h.l, h.t, h.pts].forEach(v => { const td = document.createElement('td'); td.textContent = v; tr.appendChild(td); });
+    tb.appendChild(tr);
+  });
+  box.appendChild(tb);
+}
+function recordGame(){
+  if(players.length < 2) return {saved: false, why: 'Only one player, so this game was not added to the record.'};
+  const top = Math.max(...scores);
+  if(top === 0) return {saved: false, why: 'Nobody scored, so this game was not added to the record.'};
+  const win = scores.map((s, i) => s === top ? i : -1).filter(i => i >= 0);
+  const st = store.get('stats', {});
+  players.forEach((p, i) => {
+    const h = st[p] || {g: 0, w: 0, l: 0, t: 0, pts: 0};
+    h.g++; h.pts += scores[i];
+    if(win.includes(i)){ if(win.length > 1) h.t++; else h.w++; } else h.l++;
+    st[p] = h;
+  });
+  store.set('stats', st);
+  const log = store.get('games', []);
+  log.push({d: new Date().toISOString(), s: Object.fromEntries(players.map((p, i) => [p, scores[i]]))});
+  store.set('games', log.slice(-50));
+  return {saved: true, winners: win.map(i => players[i]), top};
 }
 
-async function startGame(){
+function updateStartBtn(){
+  const b = $('start'), n = getLineup().length;
+  b.disabled = !playerReady || !n;
+  b.textContent = !playerReady ? 'Loading player…' : n ? 'Start game' : 'Tick who is playing';
+}
+
+/* ---------- bonus "similar" songs ---------- */
+function decodeHtml(s){ const t = document.createElement('textarea'); t.innerHTML = s; return t.value; }
+const BAD_TITLE = /(playlist|\bmix\b|compilation|best of|greatest hits|full album|\bhours?\b|reaction|\bcover\b|karaoke|tutorial|instrumental|remix|slowed|sped up|nightcore|\blive\b|concert|top \d+|interview|trailer|behind the scenes|making of)/i;
+function isoSecs(d){ const m = /PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/.exec(d || ''); return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0; }
+function wantSimilar(g){
+  if(!g.tracks.length) return false;
+  const n = g.round, s = g.similar;
+  if((s + 1) / (n + 1) > 0.15) return false;            // never above 15%
+  if(n >= 6 && s / n < 0.10) return true;               // catch up if below 10%
+  return Math.random() < SIMILAR_P;
+}
+// Another song by one of the playlist artists (YouTube search, music category, embeddable, 1:30–7:00).
+async function fetchSimilar(g){
+  const seed = parseTrack(g.tracks[Math.floor(Math.random() * g.tracks.length)]);
+  const q = seed.artist || seed.song;
+  const k = '&key=' + encodeURIComponent(g.key);
+  const j = await (await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=25&q=' + encodeURIComponent(q) + k)).json();
+  if(j.error) throw new Error(j.error.message || 'API error');
+  const seedSong = seed.song.toLowerCase();
+  let c = (j.items || []).map(it => ({id: it.id.videoId, title: decodeHtml(it.snippet.title), channel: decodeHtml(it.snippet.channelTitle || '')}))
+    .filter(t => t.id && !g.known.has(t.id) && !BAD_TITLE.test(t.title) && !(seedSong.length > 2 && clean(t.title).toLowerCase().includes(seedSong)));
+  c = shuffle(c).slice(0, 10);
+  if(!c.length) return null;
+  const v = await (await fetch('https://www.googleapis.com/youtube/v3/videos?part=contentDetails,status&id=' + c.map(t => t.id).join(',') + k)).json();
+  const good = new Set((v.items || []).filter(x => (!x.status || x.status.embeddable !== false) && isoSecs(x.contentDetails && x.contentDetails.duration) >= 90 && isoSecs(x.contentDetails.duration) <= 420).map(x => x.id));
+  const pick = c.find(t => good.has(t.id));
+  if(!pick) return null;
+  g.known.add(pick.id);
+  pick.similar = true;
+  return pick;
+}
+
+/* ---------- scoring conversation ---------- */
+// Re-ask (up to twice, 5 s each) while the answer is unclear. needAnswer: silence also counts as unclear.
+async function clarify(v, prompts, alive, onText, needAnswer){
+  const unclear = x => x.unsure || (needAnswer && !x.hits.length && !x.nobody);
+  for(let ask = 0; ask < 2 && unclear(v) && alive(); ask++){
+    setStatus('Who got it?', 'Not sure — say it again (' + (ask + 1) + '/2)');
+    await speak(prompts[ask]);
+    if(!alive()) break;
+    await beep(880, 0.15);
+    const r = await listen(5000, {early: heardClear});
+    if(!alive()) break;
+    await beep(440, 0.1);
+    if(onText) onText(r.text);
+    v = judge(r.text);
+  }
+  return v;
+}
+
+async function startGame(resume){
   $('setupErr').textContent = '';
+  $('confirmBox').classList.add('hidden');
   saveSettings();
   const key = $('key').value.trim();
   if(!key){ $('setupErr').textContent = 'Paste your YouTube API key first.'; return; }
@@ -416,11 +594,19 @@ async function startGame(){
     $('setupErr').textContent = "Mic permission was blocked, so voice scoring won't work. Use the + buttons, or allow the mic and restart.";
   }
 
-  $('start').disabled = true; $('start').textContent = 'Loading playlists…';
-  { const saved = store.get('names', []); players = DEFAULT_PLAYERS.map((d, i) => saved[i] || d); }
+  const sess = resume ? store.get('session', null) : null;
+  if(resume && !sess){ renderResume(); return; }
+  if(sess){ players = sess.players.slice(); scores = sess.scores.slice(); }
+  else{
+    const all = names(), lineup = getLineup();
+    if(!lineup.length){ $('setupErr').textContent = 'Tick at least one player.'; return; }
+    store.set('lineup', lineup);
+    players = lineup.map(i => all[i]);
+    scores = players.map(() => 0);
+  }
   clipSecs = store.get('clipSec', 15);
-  const listenSec = store.get('listenSec', DEF_LISTEN), breakSec = store.get('breakSec', DEF_BREAK);
 
+  $('start').disabled = true; $('start').textContent = 'Loading playlists…';
   let tracks = [], errs = [];
   for(const p of chosen){
     try{ tracks.push(...await fetchPlaylist(p.id, key)); }
@@ -435,96 +621,178 @@ async function startGame(){
   }
   if(errs.length) $('setupErr').textContent = 'Some playlists failed:\n' + errs.join('\n');
 
-  scores = players.map(() => 0);
+  G = {tracks, order: [], known: new Set(tracks.map(t => t.id)), key,
+       round: sess ? sess.round : 0, similar: sess ? sess.similar : 0,
+       listenSec: store.get('listenSec', DEF_LISTEN), breakSec: store.get('breakSec', DEF_BREAK)};
+  saveSession();
   $('setup').classList.add('hidden'); $('game').classList.remove('hidden');
-  $('gameErr').textContent = '';
+  $('gameErr').textContent = ''; $('lastResult').classList.add('hidden');
+  paused = false; $('pause').textContent = 'Pause';
   renderScores();
-  running = true; lockScreen();
-  runGame(tracks, listenSec, breakSec);
+  gen++; running = true; lockScreen();
+  runGame(G, gen);
 }
 
-async function runGame(tracks, listenSec, breakSec){
-  let order = [], round = 0, fails = 0, micWarned = false;
-  while(running){
-    if(!order.length) order = shuffle(tracks.slice());
-    const tr = order.pop();
+async function runGame(g, my){
+  const alive = () => running && gen === my;
+  let fails = 0, micWarned = false;
+  while(alive()){
+    let tr = null;
+    if(wantSimilar(g)){
+      setStatus('Round ' + (g.round + 1), '🎧 Picking a bonus song…', '');
+      try{ tr = await fetchSimilar(g); }catch(e){ tr = null; }
+      if(!alive()) break;
+    }
+    const similar = !!tr;
+    if(!tr){
+      if(!g.order.length) g.order = shuffle(g.tracks.slice());
+      tr = g.order.pop();
+    }
     const info = parseTrack(tr);
 
-    setStatus('Round ' + (round + 1), '🎵 Name that song!', '');
+    setStatus('Round ' + (g.round + 1), '🎵 Name that song!', '');
     const ok = await playClip(tr);
-    if(!running) break;
+    if(!alive()){ if(!similar) g.order.push(tr); break; }
     if(!ok){
       if(++fails >= 8){ $('gameErr').textContent = "Too many songs wouldn't play (embedding is blocked on them, or the API key has an issue)."; break; }
       continue;
     }
-    fails = 0; round++;
+    fails = 0; g.round++; if(similar) g.similar++;
+    saveSession();
 
     const line = info.artist ? info.song + ', by ' + info.artist : info.song;
-    setStatus('It was…', '', info.song + (info.artist ? ' — ' + info.artist : ''));
-    await speak('That was ' + line + '.');
-    if(!running) break;
+    const shown = info.song + (info.artist ? ' — ' + info.artist : '') + (similar ? '  (bonus song)' : '');
+    setStatus('It was…', '', shown);
+    await speak('That was ' + line + '.' + (similar ? ' That one was a bonus pick, not from the playlists.' : ''));
+    if(!alive()) break;
 
-    setStatus('Who got it?', 'Say ' + players.join(', ') + ' or nobody', info.song + (info.artist ? ' — ' + info.artist : ''));
+    setStatus('Who got it?', 'Say ' + players.join(', ') + ' or nobody', shown);
     await sleep(300);
     await beep(880, 0.15);
-    const res = await listen(listenSec * 1000);
-    if(!running) break;
+    const res = await listen(g.listenSec * 1000, {early: heardClear});   // stops ~1.5 s after a clear answer
+    if(!alive()) break;
     await beep(440, 0.1);
 
     if(res.err && res.err !== 'no-speech' && !micWarned){
       micWarned = true;
       $('gameErr').textContent = 'Voice scoring problem (' + res.err + '). The + buttons still work.';
     }
-    let heard = res.text, verdict = judge(heard);
-    for(let ask = 0; ask < 2 && verdict.unsure && running && !res.err; ask++){   // up to two 5-second follow-ups
-      setStatus('Who got it?', 'Not sure — say it again (' + (ask + 1) + '/2)');
-      await speak(ask === 0 ? "Sorry, I didn't catch that. Who got it?" : 'One more time. Who got it?');
-      if(!running) break;
-      await beep(880, 0.15);
-      const again = await listen(5000);
-      if(!running) break;
-      await beep(440, 0.1);
-      heard = again.text; verdict = judge(heard);
-      res.text = res.text + ' ' + again.text;                // so "score" is still noticed
+    let heardAll = res.text;
+    let v = judge(res.text);
+    if(!res.err){
+      v = await clarify(v, ["Sorry, I didn't catch that. Who got it?", 'One more time. Who got it?'], alive, t => heardAll += ' ' + t, false);
+      if(!alive()) break;
     }
-    if(!running) break;
-    const hits = verdict.unsure ? [] : verdict.hits;
-    if(hits.length){
-      hits.forEach(i => scores[i]++);
-      renderScores();
-      await speak('Point for ' + hits.map(i => players[i]).join(' and ') + '.');
-    }else{
+    let winners = v.unsure ? [] : v.hits, said = false;
+
+    if(winners.length){
+      // repeat it back, then give everyone 3 seconds to object
+      setStatus(undefined, 'Point for ' + nameList(winners) + '? Speak up if that’s wrong…');
+      await speak(announce(winners) + (res.err ? '' : " Speak up if that's wrong."));
+      said = true;
+      if(!alive()) break;
+      if(!res.err){
+        await beep(880, 0.12);
+        const ob = await listen(OBJECT_MS);
+        if(!alive()) break;
+        await beep(440, 0.1);
+        heardAll += ' ' + ob.text;
+        const o = objection(ob.text, winners);
+        if(o.kind === 'fix'){
+          winners = o.hits;
+          await speak('Okay. ' + announce(winners));
+        }else if(o.kind === 'nobody'){
+          winners = [];
+          await speak('Okay, no point.');
+        }else if(o.kind === 'ask'){
+          let v2 = await clarify({hits: [], unsure: false, nobody: false}, ['Okay. Who actually got it right?', 'Sorry, who actually got it right?'], alive, t => heardAll += ' ' + t, true);
+          if(!alive()) break;
+          winners = v2.unsure ? [] : v2.hits;
+          await speak(winners.length ? 'Okay. ' + announce(winners) : 'Okay, no point.');
+        }
+        if(!alive()) break;
+      }
+    }
+    if(winners.length){
+      winners.forEach(i => scores[i]++);
+      renderScores(); saveSession();
+    }else if(!said){
       await speak('No point.');
     }
-    if(!running) break;
-    if(/\bscore/.test(res.text) || round % 5 === 0) await speak(scoreLine());
+    if(!alive()) break;
+    if(/\bscore/.test(heardAll) || g.round % 5 === 0) await speak(scoreLine());
 
-    for(let s = breakSec; s > 0 && running; s--){
+    for(let s = g.breakSec; s > 0 && alive(); s--){
       setStatus(undefined, 'Next song in ' + s);
       await sleep(1000);
     }
   }
-  if(!running) return;
+  if(!alive()) return;
   running = false;
 }
 
-function stopGame(){
-  running = false;
-  finishClip(false);
-  try{ speechSynthesis.cancel(); }catch(e){}
+function pauseGame(){
+  if(!G || paused) return;
+  paused = true;
+  halt();
+  setStatus('Paused', 'Scores are kept. Tap Resume to carry on.', '');
+  $('pause').textContent = 'Resume';
+}
+function resumeGame(){
+  if(!G || !paused) return;
+  paused = false;
+  $('pause').textContent = 'Pause';
+  setStatus('Round ' + (G.round + 1), 'Resuming…', '');
+  running = true; lockScreen();
+  gen++;
+  runGame(G, gen);
+}
+function endGame(){
+  if(!G) return;
+  if(!confirm('End the game and save the result to the record?')) return;
+  halt();
   try{ player.stopVideo(); }catch(e){}
-  try{ wl && wl.release(); }catch(e){}
+  const final = players.map((p, i) => p + ' ' + scores[i]).join(' · ');
+  const r = recordGame();
+  G = null; paused = false;
+  store.set('session', null);
   $('game').classList.add('hidden'); $('setup').classList.remove('hidden');
-  updateStartBtn();
+  let msg;
+  if(r.saved) msg = r.winners.length === 1 ? r.winners[0] + ' wins with ' + r.top + '!' : 'Tie between ' + r.winners.join(' and ') + ' at ' + r.top + '!';
+  else msg = r.why;
+  const box = $('lastResult');
+  box.innerHTML = '<div style="font-weight:700"></div><div class="hint"></div>';
+  box.firstChild.textContent = 'Game over: ' + msg;
+  box.lastChild.textContent = 'Final: ' + final;
+  box.classList.remove('hidden');
+  renderRecord(); renderResume(); updateStartBtn();
+  speak('Game over. ' + msg);
 }
 
-$('start').onclick = startGame;
-$('stop').onclick = stopGame;
-['key','p0','p1','p2','p3','clipSec','listenSec','breakSec'].forEach(id => $(id).addEventListener('change', () => { saveSettings(); if(id === 'key') refreshTitles(); }));
+$('start').onclick = () => {
+  const all = names(), lineup = getLineup();
+  if(!lineup.length) return;
+  const out = all.map((n, i) => i).filter(i => !lineup.includes(i)).map(i => all[i]);
+  $('confirmText').textContent = 'Playing: ' + lineup.map(i => all[i]).join(', ') + '.' +
+    (out.length ? ' Sitting out: ' + out.join(', ') + ' (their stats won’t change).' : '') +
+    (lineup.length < 2 ? ' With one player the game isn’t added to the record.' : '');
+  $('confirmBox').classList.remove('hidden');
+};
+$('confirmBack').onclick = () => $('confirmBox').classList.add('hidden');
+$('confirmGo').onclick = () => startGame(false);
+$('resumeGo').onclick = () => startGame(true);
+$('resumeDiscard').onclick = () => { if(confirm('Throw away the game in progress?')){ store.set('session', null); renderResume(); } };
+$('resetRec').onclick = () => { if(confirm('Erase the all-time record?')){ store.set('stats', {}); store.set('games', []); renderRecord(); } };
+$('pause').onclick = () => paused ? resumeGame() : pauseGame();
+$('end').onclick = endGame;
+['key','p0','p1','p2','p3','clipSec','listenSec','breakSec'].forEach(id => $(id).addEventListener('change', () => { saveSettings(); if(id === 'key') refreshTitles(); if(/^p\d$/.test(id)) renderLineup(); }));
 
 $('key').addEventListener('input', () => { clearTimeout(titleTimer); titleTimer = setTimeout(() => { saveSettings(); refreshTitles(); }, 700); });
 loadSettings();
+renderLineup();
 renderPlaylists();
+renderRecord();
+renderResume();
 updateStartBtn();
 refreshTitles();
 </script>
