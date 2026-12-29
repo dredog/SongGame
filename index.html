@@ -76,11 +76,13 @@
       <div><label>Player 3</label><input id="p2" type="text"></div>
       <div><label>Player 4</label><input id="p3" type="text"></div>
     </div>
-    <div class="grid3" style="margin-top:12px">
+    <div class="grid2" style="margin-top:12px">
       <div><label>Clip (sec)</label><input id="clipSec" type="number" min="5" max="60"></div>
       <div><label>Listen (sec)</label><input id="listenSec" type="number" min="3" max="15"></div>
       <div><label>Break (sec)</label><input id="breakSec" type="number" min="3" max="60"></div>
+      <div><label>Play to (points)</label><input id="targetPts" type="number" min="1" max="99"></div>
     </div>
+    <div class="hint">First to the target wins and the game ends. A game stopped before anyone gets there is incomplete and isn't added to the record.</div>
   </div>
 
   <h2>4. Who's playing today?</h2>
@@ -101,7 +103,7 @@
   <div class="card">
     <div id="record"></div>
     <button class="sec small" id="resetRec" style="margin-top:10px">Reset record</button>
-    <div class="hint">Saved in this browser only. A game counts when you tap End game.</div>
+    <div class="hint">Saved in this browser only. Only completed games count (someone reached the target).</div>
   </div>
 </div>
 
@@ -109,6 +111,7 @@
   <div id="status">Loading…</div>
   <div id="sub"></div>
   <div id="reveal"></div>
+  <div id="goal" class="hint" style="text-align:center;font-size:15px"></div>
   <div class="scores" id="scores"></div>
   <div id="gameErr" class="err"></div>
   <div class="row2"><button class="sec" id="pause">Pause</button><button class="sec" id="end">End game</button></div>
@@ -146,7 +149,7 @@ const DEFAULT_PLAYERS = ['Andre', 'Max', 'Mars', 'Melanie'];
 let players = DEFAULT_PLAYERS.slice();
 let scores = players.map(() => 0);
 
-const DEF_LISTEN = 10, DEF_BREAK = 5;
+const DEF_LISTEN = 10, DEF_BREAK = 5, DEF_TARGET = 10;
 if(store.get('timingVer', 1) < 2){      // one-time move to the new default timings
   store.set('listenSec', DEF_LISTEN);
   store.set('breakSec', DEF_BREAK);
@@ -159,6 +162,7 @@ function loadSettings(){
   $('clipSec').value   = store.get('clipSec', 15);
   $('listenSec').value = store.get('listenSec', DEF_LISTEN);
   $('breakSec').value  = store.get('breakSec', DEF_BREAK);
+  $('targetPts').value = store.get('target', DEF_TARGET);
 }
 function saveSettings(){
   store.set('apikey', $('key').value.trim());
@@ -166,6 +170,7 @@ function saveSettings(){
   store.set('clipSec', +$('clipSec').value || 15);
   store.set('listenSec', +$('listenSec').value || DEF_LISTEN);
   store.set('breakSec', +$('breakSec').value || DEF_BREAK);
+  store.set('target', Math.max(1, +$('targetPts').value || DEF_TARGET));
   store.set('playlists', playlists);
   store.set('selected', [...selected]);
 }
@@ -447,7 +452,7 @@ function setStatus(a, b, c){
   if(c !== undefined) $('reveal').textContent = c;
 }
 function saveSession(){
-  if(G) store.set('session', {players, scores, round: G.round, similar: G.similar});
+  if(G) store.set('session', {players, scores, round: G.round, similar: G.similar, target: G.target});
 }
 function renderScores(){
   const box = $('scores'); box.innerHTML = '';
@@ -506,7 +511,7 @@ function renderRecord(){
 function recordGame(){
   if(players.length < 2) return {saved: false, why: 'Only one player, so this game was not added to the record.'};
   const top = Math.max(...scores);
-  if(top === 0) return {saved: false, why: 'Nobody scored, so this game was not added to the record.'};
+  if(top < G.target) return {saved: false, why: 'Incomplete game: nobody reached ' + G.target + ' points, so it was not added to the record.'};
   const win = scores.map((s, i) => s === top ? i : -1).filter(i => i >= 0);
   const st = store.get('stats', {});
   players.forEach((p, i) => {
@@ -517,7 +522,7 @@ function recordGame(){
   });
   store.set('stats', st);
   const log = store.get('games', []);
-  log.push({d: new Date().toISOString(), s: Object.fromEntries(players.map((p, i) => [p, scores[i]]))});
+  log.push({d: new Date().toISOString(), target: G.target, s: Object.fromEntries(players.map((p, i) => [p, scores[i]]))});
   store.set('games', log.slice(-50));
   return {saved: true, winners: win.map(i => players[i]), top};
 }
@@ -639,11 +644,13 @@ async function startGame(resume){
 
   G = {tracks, order: [], bonus: [], usedArtists: new Set(), known: new Set(tracks.map(t => t.id)), key,
        round: sess ? sess.round : 0, similar: sess ? sess.similar : 0,
+       target: sess && sess.target ? sess.target : store.get('target', DEF_TARGET),
        listenSec: store.get('listenSec', DEF_LISTEN), breakSec: store.get('breakSec', DEF_BREAK)};
   saveSession();
   $('setup').classList.add('hidden'); $('game').classList.remove('hidden');
   $('gameErr').textContent = ''; $('lastResult').classList.add('hidden');
   paused = false; $('pause').textContent = 'Pause';
+  $('goal').textContent = 'First to ' + G.target + ' points';
   renderScores();
   gen++; running = true; lockScreen();
   runGame(G, gen);
@@ -742,6 +749,7 @@ async function runGame(g, my){
       await speak('No point.');
     }
     if(!alive()) break;
+    if(Math.max(...scores) >= g.target){ endGame(true); return; }       // someone reached the target: game over
     if(/\bscore/.test(heardAll) || g.round % 5 === 0) await speak(scoreLine());
 
     for(let s = g.breakSec; s > 0 && alive(); s--){
@@ -769,9 +777,13 @@ function resumeGame(){
   gen++;
   runGame(G, gen);
 }
-function endGame(){
+function endGame(auto){
   if(!G) return;
-  if(!confirm('End the game and save the result to the record?')) return;
+  if(!auto){
+    const done = Math.max(...scores) >= G.target;
+    if(!confirm(done ? 'End the game and save the result to the record?'
+                     : 'Nobody has reached ' + G.target + ' points yet. Ending now makes this an incomplete game that is NOT added to the record. End it?')) return;
+  }
   halt();
   try{ player.stopVideo(); }catch(e){}
   const final = players.map((p, i) => p + ' ' + scores[i]).join(' · ');
@@ -795,7 +807,7 @@ $('start').onclick = () => {
   const all = names(), lineup = getLineup();
   if(!lineup.length) return;
   const out = all.map((n, i) => i).filter(i => !lineup.includes(i)).map(i => all[i]);
-  $('confirmText').textContent = 'Playing: ' + lineup.map(i => all[i]).join(', ') + '.' +
+  $('confirmText').textContent = 'Playing: ' + lineup.map(i => all[i]).join(', ') + '. First to ' + (Math.max(1, +$('targetPts').value || DEF_TARGET)) + ' points.' +
     (out.length ? ' Sitting out: ' + out.join(', ') + ' (their stats won’t change).' : '') +
     (lineup.length < 2 ? ' With one player the game isn’t added to the record.' : '');
   $('confirmBox').classList.remove('hidden');
@@ -807,7 +819,7 @@ $('resumeDiscard').onclick = () => { if(confirm('Throw away the game in progress
 $('resetRec').onclick = () => { if(confirm('Erase the all-time record?')){ store.set('stats', {}); store.set('games', []); renderRecord(); } };
 $('pause').onclick = () => paused ? resumeGame() : pauseGame();
 $('end').onclick = endGame;
-['key','p0','p1','p2','p3','clipSec','listenSec','breakSec'].forEach(id => $(id).addEventListener('change', () => { saveSettings(); if(id === 'key') refreshTitles(); if(/^p\d$/.test(id)) renderLineup(); }));
+['key','p0','p1','p2','p3','clipSec','listenSec','breakSec','targetPts'].forEach(id => $(id).addEventListener('change', () => { saveSettings(); if(id === 'key') refreshTitles(); if(/^p\d$/.test(id)) renderLineup(); }));
 
 $('key').addEventListener('input', () => { clearTimeout(titleTimer); titleTimer = setTimeout(() => { saveSettings(); refreshTitles(); }, 700); });
 loadSettings();
