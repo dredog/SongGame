@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Name That Song</title>
+<style>
+  :root{--bg:#0f1115;--card:#1a1d24;--line:#2a2f3a;--txt:#f2f4f8;--dim:#98a2b3;--acc:#ff5a36;--ok:#2ecc71}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:16px;padding-bottom:40px}
+  h1{font-size:22px;margin:4px 0 14px}
+  h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:20px 0 8px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px}
+  input[type=text],input[type=password],input[type=number]{width:100%;background:#0f1115;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:12px;font-size:16px}
+  label.row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line);font-size:16px}
+  label.row:last-child{border-bottom:0}
+  label.row input{width:22px;height:22px}
+  .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .grid3 label,.grid2 label{font-size:12px;color:var(--dim)}
+  .grid2{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+  button{font-size:17px;font-weight:600;border:0;border-radius:10px;padding:14px 18px;background:var(--acc);color:#fff;width:100%}
+  button.sec{background:#2a2f3a;color:var(--txt)}
+  button.small{width:auto;padding:6px 12px;font-size:15px}
+  button:disabled{opacity:.4}
+  .hint{font-size:13px;color:var(--dim);line-height:1.4;margin-top:6px}
+  .err{color:#ff7b7b;font-size:14px;margin-top:8px;white-space:pre-wrap}
+  .hidden{display:none}
+  #status{font-size:34px;font-weight:800;text-align:center;margin:22px 0 6px;line-height:1.15}
+  #sub{font-size:22px;text-align:center;color:var(--dim);min-height:30px}
+  #reveal{font-size:18px;text-align:center;margin-top:10px;min-height:24px}
+  .scores{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:22px 0}
+  .score{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+  .score .n{font-size:15px;color:var(--dim)}
+  .score .v{font-size:44px;font-weight:800}
+  .score .b{display:flex;gap:6px;justify-content:center}
+  #playerWrap{display:flex;justify-content:center;margin:16px 0}
+</style>
+</head>
+<body>
+<h1>🎵 Name That Song</h1>
+
+<div id="setup">
+  <h2>1. YouTube API key</h2>
+  <div class="card">
+    <input id="key" type="password" placeholder="Paste your YouTube Data API key" autocomplete="off">
+    <div class="hint">Free. Google Cloud Console &rarr; new project &rarr; enable <b>YouTube Data API v3</b> &rarr; Credentials &rarr; Create API key. It's saved only in this browser.</div>
+  </div>
+
+  <h2>2. Playlists (must be public)</h2>
+  <div class="card">
+    <div id="plnote" class="hint" style="margin:0 0 6px"></div>
+    <div id="plist"></div>
+    <div style="display:flex;gap:8px;margin-top:10px">
+      <input id="newpl" type="text" placeholder="Paste another playlist link">
+      <button class="sec small" id="addpl">Add</button>
+    </div>
+  </div>
+
+  <h2>3. Players &amp; timing</h2>
+  <div class="card">
+    <div class="grid2">
+      <div><label>Player 1</label><input id="p0" type="text"></div>
+      <div><label>Player 2</label><input id="p1" type="text"></div>
+      <div><label>Player 3</label><input id="p2" type="text"></div>
+      <div><label>Player 4</label><input id="p3" type="text"></div>
+    </div>
+    <div class="grid3" style="margin-top:12px">
+      <div><label>Clip (sec)</label><input id="clipSec" type="number" min="5" max="60"></div>
+      <div><label>Listen (sec)</label><input id="listenSec" type="number" min="3" max="15"></div>
+      <div><label>Break (sec)</label><input id="breakSec" type="number" min="3" max="60"></div>
+    </div>
+  </div>
+
+  <div style="margin-top:20px"><button id="start" disabled>Loading…</button></div>
+  <div id="setupErr" class="err"></div>
+  <div class="hint" style="margin-top:14px">Tap Start once, then it runs hands-free. Keep the screen on and the page open. Allow the microphone when asked.</div>
+</div>
+
+<div id="game" class="hidden">
+  <div id="status">Loading…</div>
+  <div id="sub"></div>
+  <div id="reveal"></div>
+  <div class="scores" id="scores"></div>
+  <div id="gameErr" class="err"></div>
+  <button class="sec" id="stop">Stop game</button>
+</div>
+
+<div id="playerWrap"><div id="player"></div></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+};
+
+/* ---------- settings ---------- */
+const PRESETS = [
+  'PLPCsYpdnhfKGHhS-Od8RNThNFiTJ26Z8v',
+  'PLPCsYpdnhfKGNwjc88IqDy-e5Gr7i5GmA',
+  'PLPCsYpdnhfKFlh6fNhgO0xog3EoAkjMPo',
+  'PLPCsYpdnhfKEpAkkZtPyvOU_SyYDzV6EL',
+  'PLPCsYpdnhfKHnd8cs-oJeyDERH3tIBcZQ',
+  'PLPCsYpdnhfKHt1m_7BR2JYJI3yKcTMZtc',
+  'PLPCsYpdnhfKEC7XRXoD2ZN-z6-Q3hIplC',
+  'PLPCsYpdnhfKH3YNsvUG5YRcKvH4LGPnsu',
+  'PLPCsYpdnhfKHVxQrJ0P0Vz9UUI2JdhzH7'
+];
+let playlists = store.get('playlists', []);
+let selected  = new Set(store.get('selected', []));
+{ // new presets get added (and ticked) once; ones you untick stay unticked
+  const known = new Set(playlists.map(p => p.id));
+  PRESETS.forEach(id => { if(!known.has(id)){ playlists.push({id, title: ''}); selected.add(id); } });
+}
+const DEFAULT_PLAYERS = ['Andre', 'Max', 'Mars', 'Melanie'];
+let players = DEFAULT_PLAYERS.slice();
+let scores = players.map(() => 0);
+
+function loadSettings(){
+  $('key').value = store.get('apikey', '');
+  const saved = store.get('names', []);
+  DEFAULT_PLAYERS.forEach((d, i) => $('p' + i).value = saved[i] || d);
+  $('clipSec').value   = store.get('clipSec', 15);
+  $('listenSec').value = store.get('listenSec', 5);
+  $('breakSec').value  = store.get('breakSec', 10);
+}
+function saveSettings(){
+  store.set('apikey', $('key').value.trim());
+  store.set('names', DEFAULT_PLAYERS.map((d, i) => $('p' + i).value.trim() || d));
+  store.set('clipSec', +$('clipSec').value || 15);
+  store.set('listenSec', +$('listenSec').value || 5);
+  store.set('breakSec', +$('breakSec').value || 10);
+  store.set('playlists', playlists);
+  store.set('selected', [...selected]);
+}
+
+function renderPlaylists(){
+  const box = $('plist');
+  box.innerHTML = '';
+  playlists.forEach((p, i) => {
+    const l = document.createElement('label');
+    l.className = 'row';
+    const c = document.createElement('input');
+    c.type = 'checkbox';
+    c.checked = selected.has(p.id);
+    c.onchange = () => { c.checked ? selected.add(p.id) : selected.delete(p.id); saveSettings(); };
+    const t = document.createElement('span');
+    t.textContent = p.title || ('Playlist ' + (i + 1));
+    l.append(c, t);
+    box.appendChild(l);
+  });
+}
+
+function parsePlaylistId(s){
+  s = s.trim();
+  const m = s.match(/[?&]list=([A-Za-z0-9_-]+)/);
+  if(m) return m[1];
+  if(/^[A-Za-z0-9_-]{10,}$/.test(s)) return s;
+  return null;
+}
+$('addpl').onclick = () => {
+  const id = parsePlaylistId($('newpl').value);
+  if(!id){ $('setupErr').textContent = "That doesn't look like a playlist link."; return; }
+  if(!playlists.some(p => p.id === id)) playlists.push({id, title: ''});
+  selected.add(id);
+  $('newpl').value = '';
+  $('setupErr').textContent = '';
+  saveSettings(); renderPlaylists(); refreshTitles();
+};
+
+/* ---------- YouTube data ---------- */
+let titleTimer = null;
+function plNote(msg){ $('plnote').textContent = msg; }
+async function refreshTitles(){
+  const key = $('key').value.trim();
+  const missing = playlists.some(p => !p.title);
+  if(!key){ plNote(missing ? 'Paste your API key above to see the playlist names.' : ''); return; }
+  if(!missing){ plNote(''); return; }
+  plNote('Loading playlist names…');
+  try{
+    for(let i = 0; i < playlists.length; i += 50){
+      const ids = playlists.slice(i, i + 50).map(p => p.id).join(',');
+      const r = await fetch('https://www.googleapis.com/youtube/v3/playlists?part=snippet&maxResults=50&id=' + encodeURIComponent(ids) + '&key=' + encodeURIComponent(key));
+      const j = await r.json();
+      if(j.error){ plNote("Couldn't load names: " + (j.error.message || 'API error')); return; }
+      (j.items || []).forEach(it => { const p = playlists.find(x => x.id === it.id); if(p) p.title = it.snippet.title; });
+    }
+    saveSettings(); renderPlaylists();
+    plNote(playlists.some(p => !p.title) ? "Some playlists weren't found. Check that they're public." : '');
+  }catch(e){ plNote("Couldn't load names. Check your connection."); }
+}
+
+async function fetchPlaylist(id, key){
+  const items = [];
+  let token = '';
+  do{
+    const u = 'https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=50&playlistId=' + encodeURIComponent(id) +
+              '&key=' + encodeURIComponent(key) + (token ? '&pageToken=' + token : '');
+    const r = await fetch(u);
+    const j = await r.json();
+    if(j.error) throw new Error(j.error.message || 'API error');
+    for(const it of j.items || []){
+      const s = it.snippet;
+      const vid = s.resourceId && s.resourceId.videoId;
+      if(!vid || s.title === 'Private video' || s.title === 'Deleted video') continue;
+      items.push({id: vid, title: s.title, channel: s.videoOwnerChannelTitle || ''});
+    }
+    token = j.nextPageToken || '';
+  }while(token);
+  return items;
+}
+
+function clean(s){
+  return s.replace(/\s*[\(\[][^\)\]]*(official|video|audio|lyric|remaster|visuali[sz]er|\bhd\b|\bhq\b|explicit|clean|version|\bmv\b|m\/v|live)[^\)\]]*[\)\]]/gi, '')
+          .replace(/\s+/g, ' ').trim();
+}
+function parseTrack(it){
+  let t = clean(it.title);
+  let artist = it.channel.replace(/\s*-\s*Topic$/i, '').replace(/VEVO$/i, '').trim();
+  const m = t.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  if(m){ artist = m[1].trim(); t = m[2].trim(); }
+  return {song: t, artist};
+}
+function shuffle(a){
+  for(let i = a.length - 1; i > 0; i--){ const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
+/* ---------- audio helpers ---------- */
+let actx = null;
+function beep(freq, dur){
+  try{
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = freq; g.gain.value = 0.25;
+    o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + dur);
+  }catch(e){}
+  return sleep(dur * 1000 + 80);
+}
+function speak(text){
+  return new Promise(res => {
+    if(!('speechSynthesis' in window)){ res(); return; }
+    let done = false, to = null;
+    const fin = () => { if(!done){ done = true; clearTimeout(to); res(); } };
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 0.95;
+    u.onend = fin; u.onerror = fin;
+    to = setTimeout(fin, Math.max(6000, text.length * 130));
+    speechSynthesis.cancel();
+    speechSynthesis.speak(u);
+  });
+}
+function listen(ms){
+  return new Promise(res => {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if(!SR){ res({text: '', err: 'unsupported'}); return; }
+    const r = new SR();
+    r.lang = 'en-US'; r.interimResults = true; r.continuous = true; r.maxAlternatives = 1;
+    let text = '', err = '', done = false, t = null;
+    const fin = () => {
+      if(done) return; done = true; clearTimeout(t);
+      try{ r.stop(); }catch(e){}
+      res({text: text.toLowerCase(), err});
+    };
+    t = setTimeout(fin, ms);
+    r.onresult = e => {
+      let s = '';
+      for(let i = 0; i < e.results.length; i++) s += ' ' + e.results[i][0].transcript;
+      text = s;
+    };
+    r.onerror = e => { err = e.error; if(e.error !== 'no-speech') fin(); };
+    r.onend = () => setTimeout(fin, 300);
+    try{ r.start(); }catch(e){ err = 'start'; fin(); }
+  });
+}
+
+/* ---------- name matching ---------- */
+const ALIASES = {
+  andre: ['andre','andrey','andrea','andrew','ondre','andray','undre'],
+  max:   ['max','maxx','macs','mocks'],
+  mars:  ['mars','marz','mar',"mar's",'mas','maurs','mors'],
+  melanie: ['melanie','melany','melani','mellanie','melonie','melody','melodie','melanie\'s','mel','mellie']
+};
+const NOBODY = /\b(nobody|no one|noone|none|nothing|nope|pass)\b/;
+function lev(a, b){
+  const m = a.length, n = b.length;
+  if(Math.abs(m - n) > 1) return 2;
+  const d = Array.from({length: m + 1}, (_, i) => [i]);
+  for(let j = 1; j <= n; j++) d[0][j] = j;
+  for(let i = 1; i <= m; i++) for(let j = 1; j <= n; j++)
+    d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));
+  return d[m][n];
+}
+function matchPlayers(text){
+  const words = text.replace(/[^a-z' ]/g, ' ').split(/\s+/).filter(Boolean);
+  const hits = [];
+  players.forEach((p, i) => {
+    const n = p.toLowerCase().trim();
+    const al = new Set([n, ...(ALIASES[n] || [])]);
+    if(words.some(w => al.has(w) || (n.length >= 5 && lev(w, n) <= 1))) hits.push(i);
+  });
+  return hits;
+}
+
+/* ---------- YouTube player ---------- */
+let player = null, playerReady = false;
+let clipResolve = null, clipTimer = null, clipGuard = null, clipStarted = false, clipStartedAt = 0, retried = false, curTrack = null, clipSecs = 15;
+
+window.onYouTubeIframeAPIReady = () => {
+  player = new YT.Player('player', {
+    width: 200, height: 200,
+    playerVars: {playsinline: 1, controls: 0, rel: 0, modestbranding: 1},
+    events: {
+      onReady: () => { playerReady = true; updateStartBtn(); },
+      onStateChange: onPlayerState,
+      onError: () => finishClip(false)
+    }
+  });
+};
+(function(){ const s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; document.head.appendChild(s); })();
+
+function onPlayerState(e){
+  if(!clipResolve) return;
+  if(e.data === 1 && !clipStarted){            // playing
+    clipStarted = true; clipStartedAt = Date.now();
+    clearTimeout(clipGuard);
+    clipTimer = setTimeout(() => finishClip(true), clipSecs * 1000);
+  }else if(e.data === 0){                      // ended
+    if(clipStarted && Date.now() - clipStartedAt >= 4000){ finishClip(true); }
+    else if(!retried){                         // start point was past the end: replay from 0
+      retried = true; clipStarted = false; clearTimeout(clipTimer);
+      player.loadVideoById({videoId: curTrack.id, startSeconds: 0});
+    }else finishClip(false);
+  }
+}
+function finishClip(ok){
+  if(!clipResolve) return;
+  clearTimeout(clipGuard); clearTimeout(clipTimer);
+  const r = clipResolve; clipResolve = null;
+  try{ player.pauseVideo(); }catch(e){}
+  r(ok);
+}
+function playClip(track){
+  return new Promise(resolve => {
+    clipResolve = resolve; curTrack = track; clipStarted = false; retried = false;
+    const start = Math.floor(20 + Math.random() * 40);
+    player.loadVideoById({videoId: track.id, startSeconds: start});
+    clipGuard = setTimeout(() => finishClip(false), 25000);   // never started (embed blocked, etc.)
+  });
+}
+
+/* ---------- screen wake lock ---------- */
+let wl = null;
+async function lockScreen(){ try{ wl = await navigator.wakeLock.request('screen'); }catch(e){} }
+document.addEventListener('visibilitychange', () => { if(running && document.visibilityState === 'visible') lockScreen(); });
+
+/* ---------- game ---------- */
+let running = false;
+function setStatus(a, b, c){
+  if(a !== undefined) $('status').textContent = a;
+  if(b !== undefined) $('sub').textContent = b;
+  if(c !== undefined) $('reveal').textContent = c;
+}
+function renderScores(){
+  const box = $('scores'); box.innerHTML = '';
+  players.forEach((p, i) => {
+    const d = document.createElement('div'); d.className = 'score';
+    d.innerHTML = '<div class="n"></div><div class="v"></div><div class="b"><button class="sec small">−</button><button class="sec small">+</button></div>';
+    d.querySelector('.n').textContent = p;
+    d.querySelector('.v').textContent = scores[i];
+    const [minus, plus] = d.querySelectorAll('button');
+    minus.onclick = () => { scores[i] = Math.max(0, scores[i] - 1); renderScores(); };
+    plus.onclick  = () => { scores[i]++; renderScores(); };
+    box.appendChild(d);
+  });
+}
+function scoreLine(){ return 'Score. ' + players.map((p, i) => p + ' ' + scores[i]).join('. ') + '.'; }
+
+function updateStartBtn(){
+  const b = $('start');
+  b.disabled = !playerReady;
+  b.textContent = playerReady ? 'Start game' : 'Loading player…';
+}
+
+async function startGame(){
+  $('setupErr').textContent = '';
+  saveSettings();
+  const key = $('key').value.trim();
+  if(!key){ $('setupErr').textContent = 'Paste your YouTube API key first.'; return; }
+  const chosen = playlists.filter(p => selected.has(p.id));
+  if(!chosen.length){ $('setupErr').textContent = 'Pick at least one playlist.'; return; }
+
+  // unlock audio + speech + mic permission inside this tap
+  try{ actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); }catch(e){}
+  try{ if('speechSynthesis' in window){ const u = new SpeechSynthesisUtterance(' '); speechSynthesis.speak(u); } }catch(e){}
+  try{ const s = await navigator.mediaDevices.getUserMedia({audio: true}); s.getTracks().forEach(t => t.stop()); }catch(e){
+    $('setupErr').textContent = "Mic permission was blocked, so voice scoring won't work. Use the + buttons, or allow the mic and restart.";
+  }
+
+  $('start').disabled = true; $('start').textContent = 'Loading playlists…';
+  { const saved = store.get('names', []); players = DEFAULT_PLAYERS.map((d, i) => saved[i] || d); }
+  clipSecs = store.get('clipSec', 15);
+  const listenSec = store.get('listenSec', 5), breakSec = store.get('breakSec', 10);
+
+  let tracks = [], errs = [];
+  for(const p of chosen){
+    try{ tracks.push(...await fetchPlaylist(p.id, key)); }
+    catch(e){ errs.push((p.title || p.id) + ': ' + e.message); }
+  }
+  const seen = new Set();
+  tracks = tracks.filter(t => seen.has(t.id) ? false : (seen.add(t.id), true));
+  updateStartBtn();
+  if(!tracks.length){
+    $('setupErr').textContent = "Couldn't load any songs.\n" + errs.join('\n') + "\nCheck the API key and that the playlists are public.";
+    return;
+  }
+  if(errs.length) $('setupErr').textContent = 'Some playlists failed:\n' + errs.join('\n');
+
+  scores = players.map(() => 0);
+  $('setup').classList.add('hidden'); $('game').classList.remove('hidden');
+  $('gameErr').textContent = '';
+  renderScores();
+  running = true; lockScreen();
+  runGame(tracks, listenSec, breakSec);
+}
+
+async function runGame(tracks, listenSec, breakSec){
+  let order = [], round = 0, fails = 0, micWarned = false;
+  while(running){
+    if(!order.length) order = shuffle(tracks.slice());
+    const tr = order.pop();
+    const info = parseTrack(tr);
+
+    setStatus('Round ' + (round + 1), '🎵 Name that song!', '');
+    const ok = await playClip(tr);
+    if(!running) break;
+    if(!ok){
+      if(++fails >= 8){ $('gameErr').textContent = "Too many songs wouldn't play (embedding is blocked on them, or the API key has an issue)."; break; }
+      continue;
+    }
+    fails = 0; round++;
+
+    const line = info.artist ? info.song + ', by ' + info.artist : info.song;
+    setStatus('It was…', '', info.song + (info.artist ? ' — ' + info.artist : ''));
+    await speak('That was ' + line + '.');
+    if(!running) break;
+
+    setStatus('Who got it?', 'Say ' + players.join(', ') + ' or nobody', info.song + (info.artist ? ' — ' + info.artist : ''));
+    await sleep(300);
+    await beep(880, 0.15);
+    const res = await listen(listenSec * 1000);
+    if(!running) break;
+    await beep(440, 0.1);
+
+    if(res.err && res.err !== 'no-speech' && !micWarned){
+      micWarned = true;
+      $('gameErr').textContent = 'Voice scoring problem (' + res.err + '). The + buttons still work.';
+    }
+    const hits = matchPlayers(res.text);
+    if(hits.length){
+      hits.forEach(i => scores[i]++);
+      renderScores();
+      await speak('Point for ' + hits.map(i => players[i]).join(' and ') + '.');
+    }else{
+      await speak('No point.');
+    }
+    if(!running) break;
+    if(/\bscore/.test(res.text) || round % 5 === 0) await speak(scoreLine());
+
+    for(let s = breakSec; s > 0 && running; s--){
+      setStatus(undefined, 'Next song in ' + s);
+      await sleep(1000);
+    }
+  }
+  if(!running) return;
+  running = false;
+}
+
+function stopGame(){
+  running = false;
+  finishClip(false);
+  try{ speechSynthesis.cancel(); }catch(e){}
+  try{ player.stopVideo(); }catch(e){}
+  try{ wl && wl.release(); }catch(e){}
+  $('game').classList.add('hidden'); $('setup').classList.remove('hidden');
+  updateStartBtn();
+}
+
+$('start').onclick = startGame;
+$('stop').onclick = stopGame;
+['key','p0','p1','p2','p3','clipSec','listenSec','breakSec'].forEach(id => $(id).addEventListener('change', () => { saveSettings(); if(id === 'key') refreshTitles(); }));
+
+$('key').addEventListener('input', () => { clearTimeout(titleTimer); titleTimer = setTimeout(() => { saveSettings(); refreshTitles(); }, 700); });
+loadSettings();
+renderPlaylists();
+updateStartBtn();
+refreshTitles();
+</script>
+</body>
+</html>
