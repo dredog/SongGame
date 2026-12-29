@@ -117,20 +117,26 @@ const DEFAULT_PLAYERS = ['Andre', 'Max', 'Mars', 'Melanie'];
 let players = DEFAULT_PLAYERS.slice();
 let scores = players.map(() => 0);
 
+const DEF_LISTEN = 10, DEF_BREAK = 5;
+if(store.get('timingVer', 1) < 2){      // one-time move to the new default timings
+  store.set('listenSec', DEF_LISTEN);
+  store.set('breakSec', DEF_BREAK);
+  store.set('timingVer', 2);
+}
 function loadSettings(){
   $('key').value = store.get('apikey', '');
   const saved = store.get('names', []);
   DEFAULT_PLAYERS.forEach((d, i) => $('p' + i).value = saved[i] || d);
   $('clipSec').value   = store.get('clipSec', 15);
-  $('listenSec').value = store.get('listenSec', 5);
-  $('breakSec').value  = store.get('breakSec', 10);
+  $('listenSec').value = store.get('listenSec', DEF_LISTEN);
+  $('breakSec').value  = store.get('breakSec', DEF_BREAK);
 }
 function saveSettings(){
   store.set('apikey', $('key').value.trim());
   store.set('names', DEFAULT_PLAYERS.map((d, i) => $('p' + i).value.trim() || d));
   store.set('clipSec', +$('clipSec').value || 15);
-  store.set('listenSec', +$('listenSec').value || 5);
-  store.set('breakSec', +$('breakSec').value || 10);
+  store.set('listenSec', +$('listenSec').value || DEF_LISTEN);
+  store.set('breakSec', +$('breakSec').value || DEF_BREAK);
   store.set('playlists', playlists);
   store.set('selected', [...selected]);
 }
@@ -303,6 +309,17 @@ function matchPlayers(text){
   });
   return hits;
 }
+// Decide who won from what was heard. unsure = something was said but it isn't a clear answer.
+const HEDGE = /\b(or|maybe|not|no|wait|actually|neither|think|guess|sorry|unless|um|uh)\b/;
+function judge(text){
+  const t = (text || '').trim();
+  if(!t) return {hits: [], unsure: false};                  // silence = nobody
+  const hits = matchPlayers(t), nobody = NOBODY.test(t);
+  if(!hits.length) return {hits: [], unsure: !nobody};      // talked, but no name and no "nobody"
+  if(nobody) return {hits, unsure: true};                   // contradictory
+  if(hits.length > 1 && HEDGE.test(t)) return {hits, unsure: true};
+  return {hits, unsure: false};
+}
 
 /* ---------- YouTube player ---------- */
 let player = null, playerReady = false;
@@ -402,7 +419,7 @@ async function startGame(){
   $('start').disabled = true; $('start').textContent = 'Loading playlists…';
   { const saved = store.get('names', []); players = DEFAULT_PLAYERS.map((d, i) => saved[i] || d); }
   clipSecs = store.get('clipSec', 15);
-  const listenSec = store.get('listenSec', 5), breakSec = store.get('breakSec', 10);
+  const listenSec = store.get('listenSec', DEF_LISTEN), breakSec = store.get('breakSec', DEF_BREAK);
 
   let tracks = [], errs = [];
   for(const p of chosen){
@@ -458,7 +475,20 @@ async function runGame(tracks, listenSec, breakSec){
       micWarned = true;
       $('gameErr').textContent = 'Voice scoring problem (' + res.err + '). The + buttons still work.';
     }
-    const hits = matchPlayers(res.text);
+    let heard = res.text, verdict = judge(heard);
+    for(let ask = 0; ask < 2 && verdict.unsure && running && !res.err; ask++){   // up to two 5-second follow-ups
+      setStatus('Who got it?', 'Not sure — say it again (' + (ask + 1) + '/2)');
+      await speak(ask === 0 ? "Sorry, I didn't catch that. Who got it?" : 'One more time. Who got it?');
+      if(!running) break;
+      await beep(880, 0.15);
+      const again = await listen(5000);
+      if(!running) break;
+      await beep(440, 0.1);
+      heard = again.text; verdict = judge(heard);
+      res.text = res.text + ' ' + again.text;                // so "score" is still noticed
+    }
+    if(!running) break;
+    const hits = verdict.unsure ? [] : verdict.hits;
     if(hits.length){
       hits.forEach(i => scores[i]++);
       renderScores();
