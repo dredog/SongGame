@@ -430,7 +430,7 @@ document.addEventListener('visibilitychange', () => { if(running && document.vis
 
 /* ---------- game ---------- */
 const OBJECT_MS = 3000;      // listen this long for objections after "Point for X"
-const SIMILAR_P = 0.125;     // ~12.5% of songs are bonus "similar" picks (kept between 10% and 15%)
+const SIMILAR_P = 0.10;      // ~10% of songs are bonus picks (other songs by artists already in the playlists)
 let G = null, running = false, paused = false, gen = 0;
 
 function halt(){
@@ -533,31 +533,47 @@ function decodeHtml(s){ const t = document.createElement('textarea'); t.innerHTM
 const BAD_TITLE = /(playlist|\bmix\b|compilation|best of|greatest hits|full album|\bhours?\b|reaction|\bcover\b|karaoke|tutorial|instrumental|remix|slowed|sped up|nightcore|\blive\b|concert|top \d+|interview|trailer|behind the scenes|making of)/i;
 function isoSecs(d){ const m = /PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/.exec(d || ''); return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0; }
 function wantSimilar(g){
-  if(!g.tracks.length) return false;
+  if(!g.tracks.length || g.round < (g.noBonusUntil || 0)) return false;
   const n = g.round, s = g.similar;
-  if((s + 1) / (n + 1) > 0.15) return false;            // never above 15%
-  if(n >= 6 && s / n < 0.10) return true;               // catch up if below 10%
+  if(g.bonus.length === 0 && n < 5) return false;        // no bonus songs in the opening rounds
+  if((s + 1) / (n + 1) > 0.13) return false;            // never run far above the 10% target
+  if(n >= 10 && s / n < 0.08) return true;              // catch up if well below it
   return Math.random() < SIMILAR_P;
 }
-// Another song by one of the playlist artists (YouTube search, music category, embeddable, 1:30–7:00).
-async function fetchSimilar(g){
-  const seed = parseTrack(g.tracks[Math.floor(Math.random() * g.tracks.length)]);
-  const q = seed.artist || seed.song;
+// An artist that shows up more than once in the active playlists (not one used for the last batch).
+function pickBonusArtist(g){
+  const m = new Map();
+  g.tracks.forEach(t => {
+    const a = parseTrack(t).artist; if(!a) return;
+    const k = a.toLowerCase(), e = m.get(k) || {name: a, n: 0, songs: []};
+    e.n++; e.songs.push(parseTrack(t).song.toLowerCase()); m.set(k, e);
+  });
+  let list = [...m.values()].filter(e => e.n >= 2 && !g.usedArtists.has(e.name.toLowerCase()));
+  if(!list.length){ g.usedArtists.clear(); list = [...m.values()].filter(e => e.n >= 2); }
+  if(!list.length) list = [...m.values()];
+  if(!list.length) return null;
+  let r = Math.random() * list.reduce((t, e) => t + e.n, 0);      // more often = more likely
+  for(const e of list){ r -= e.n; if(r <= 0) return e; }
+  return list[list.length - 1];
+}
+// ONE search (100 units) + one details lookup (1 unit) -> up to 3 other songs by that artist.
+async function fetchBonusBatch(g){
+  const art = pickBonusArtist(g);
+  if(!art) return [];
+  g.usedArtists.add(art.name.toLowerCase());
   const k = '&key=' + encodeURIComponent(g.key);
-  const j = await (await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=25&q=' + encodeURIComponent(q) + k)).json();
+  const j = await (await fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoCategoryId=10&videoEmbeddable=true&maxResults=30&q=' + encodeURIComponent(art.name) + k)).json();
   if(j.error) throw new Error(j.error.message || 'API error');
-  const seedSong = seed.song.toLowerCase();
+  const mine = art.songs.filter(s => s.length > 2);
   let c = (j.items || []).map(it => ({id: it.id.videoId, title: decodeHtml(it.snippet.title), channel: decodeHtml(it.snippet.channelTitle || '')}))
-    .filter(t => t.id && !g.known.has(t.id) && !BAD_TITLE.test(t.title) && !(seedSong.length > 2 && clean(t.title).toLowerCase().includes(seedSong)));
-  c = shuffle(c).slice(0, 10);
-  if(!c.length) return null;
+    .filter(t => t.id && !g.known.has(t.id) && !BAD_TITLE.test(t.title) && !mine.some(s => clean(t.title).toLowerCase().includes(s)));
+  c = shuffle(c).slice(0, 15);
+  if(!c.length) return [];
   const v = await (await fetch('https://www.googleapis.com/youtube/v3/videos?part=contentDetails,status&id=' + c.map(t => t.id).join(',') + k)).json();
   const good = new Set((v.items || []).filter(x => (!x.status || x.status.embeddable !== false) && isoSecs(x.contentDetails && x.contentDetails.duration) >= 90 && isoSecs(x.contentDetails.duration) <= 420).map(x => x.id));
-  const pick = c.find(t => good.has(t.id));
-  if(!pick) return null;
-  g.known.add(pick.id);
-  pick.similar = true;
-  return pick;
+  const picks = c.filter(t => good.has(t.id)).slice(0, 3);
+  picks.forEach(t => { g.known.add(t.id); t.similar = true; });
+  return picks;
 }
 
 /* ---------- scoring conversation ---------- */
@@ -621,7 +637,7 @@ async function startGame(resume){
   }
   if(errs.length) $('setupErr').textContent = 'Some playlists failed:\n' + errs.join('\n');
 
-  G = {tracks, order: [], known: new Set(tracks.map(t => t.id)), key,
+  G = {tracks, order: [], bonus: [], usedArtists: new Set(), known: new Set(tracks.map(t => t.id)), key,
        round: sess ? sess.round : 0, similar: sess ? sess.similar : 0,
        listenSec: store.get('listenSec', DEF_LISTEN), breakSec: store.get('breakSec', DEF_BREAK)};
   saveSession();
@@ -639,9 +655,13 @@ async function runGame(g, my){
   while(alive()){
     let tr = null;
     if(wantSimilar(g)){
-      setStatus('Round ' + (g.round + 1), '🎧 Picking a bonus song…', '');
-      try{ tr = await fetchSimilar(g); }catch(e){ tr = null; }
-      if(!alive()) break;
+      if(!g.bonus.length){
+        setStatus('Round ' + (g.round + 1), '🎧 Getting ready…', '');
+        try{ g.bonus = await fetchBonusBatch(g); }catch(e){ g.bonus = []; }
+        if(!alive()) break;
+        if(!g.bonus.length) g.noBonusUntil = g.round + 5;      // nothing usable: don't retry for a while
+      }
+      tr = g.bonus.shift() || null;
     }
     const similar = !!tr;
     if(!tr){
@@ -652,7 +672,7 @@ async function runGame(g, my){
 
     setStatus('Round ' + (g.round + 1), '🎵 Name that song!', '');
     const ok = await playClip(tr);
-    if(!alive()){ if(!similar) g.order.push(tr); break; }
+    if(!alive()){ if(similar) g.bonus.unshift(tr); else g.order.push(tr); break; }
     if(!ok){
       if(++fails >= 8){ $('gameErr').textContent = "Too many songs wouldn't play (embedding is blocked on them, or the API key has an issue)."; break; }
       continue;
@@ -661,9 +681,9 @@ async function runGame(g, my){
     saveSession();
 
     const line = info.artist ? info.song + ', by ' + info.artist : info.song;
-    const shown = info.song + (info.artist ? ' — ' + info.artist : '') + (similar ? '  (bonus song)' : '');
+    const shown = info.song + (info.artist ? ' — ' + info.artist : '');
     setStatus('It was…', '', shown);
-    await speak('That was ' + line + '.' + (similar ? ' That one was a bonus pick, not from the playlists.' : ''));
+    await speak('That was ' + line + '.');
     if(!alive()) break;
 
     setStatus('Who got it?', 'Say ' + players.join(', ') + ' or nobody', shown);
